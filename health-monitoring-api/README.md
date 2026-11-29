@@ -246,10 +246,26 @@ Client change request, Nov 2026, section 5. Code in `src/nutrition/`.
   one row per day (default 7, at most 90). Doctors have the same under
   `/doctor/patients/:patientId/meals...`, audited.
 
-Assumptions until the client answers (question 15): **a slot counts its full calories and protein
-once anything in it is ticked**, because the chart gives values per slot only; add-ons don't add
-extra; there is no "half eaten". To check with the dietitian: the breakfast row's option-to-quantity
-mapping, and the daily total (the slots add up to 2207 kcal; the chart says 2206).
+How a meal counts (issues #30, #31; the client said a meal's foods are eaten together):
+- **Every food in the meal has its own `kcal` and `proteinG`** (a doctor set them in the plan):
+  only the ticked foods count.
+- **Otherwise** (the hospital chart, older plans, or only some foods with values): the meal counts
+  its full calories and protein once anything in it is ticked, as before. It never counts less
+  just because a value is missing.
+- Days already logged keep the values they were logged with. Each food's `kcal`/`proteinG` is
+  optional (`null` = not set); the meal keeps its own total, which the app sends.
+To check with the dietitian: the breakfast row's option-to-quantity mapping, and the daily total
+(the slots add up to 2207 kcal; the chart says 2206).
+
+**Food list (issue #32):** the reference values doctors pick from (AIIMS Bhopal to start).
+`GET /food-reference` (doctors, admins), and for admins `POST /admin/food-reference`,
+`PUT /admin/food-reference/:id`, `DELETE /admin/food-reference/:id` (204). Each food is
+`{ id, group, name, serving, kcal, proteinG }`; names are unique whatever the case
+(`409 FOOD_ALREADY_EXISTS`). Changes are audited. Saved diet plans keep their own copy of the
+values, so changing or removing a food never changes a plan. On first start an empty list is
+filled with the 42 AIIMS Bhopal foods (`src/nutrition/food-reference.seed.ts`, copied from the
+frontend's built-in list); a list with anything in it is never touched. The list keeps groups in the
+order they first appear, then foods in the order added.
 
 The "intake below 75% for 3 days" alert lives with the other care-team alerts in the Auth API,
 which reads `mealLogs` read-only. Not yet: food and measure photos, meal reminders (best done as

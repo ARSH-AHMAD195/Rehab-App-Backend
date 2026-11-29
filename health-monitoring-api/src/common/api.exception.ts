@@ -30,6 +30,12 @@ export class ValidationFailedException extends ApiException {
   }
 }
 
+export class FoodAlreadyExistsException extends ApiException {
+  constructor(name: string) {
+    super(HttpStatus.CONFLICT, ERROR_CODES.FOOD_ALREADY_EXISTS, `The food list already has "${name}"`);
+  }
+}
+
 export class UnauthenticatedException extends ApiException {
   constructor(message = 'Token missing, invalid or expired') {
     super(HttpStatus.UNAUTHORIZED, ERROR_CODES.UNAUTHENTICATED, message);

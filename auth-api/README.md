@@ -141,6 +141,14 @@ own notes about the patient. Doctors only: it is left out of everything the pati
 not even there), and a patient sending it gets `403`. `medications`, which the patient sees, stays
 for the medicines themselves.
 
+**Advice for the patient** (`patientAdvice`, issue #27) is written by doctors and shown to the
+patient. **Its history (issue #29):** every save is kept in `adviceHistory`, in the same
+transaction as the profile change, with the doctor's name at the time. Doctors read
+`GET /patients/:patientId/medical-profile/advice-history` (audited), the patient
+`GET /patients/me/medical-profile/advice-history`: `{ items: [{ advice, at, by: { name } }] }`,
+newest first. A save that cleared it shows `advice: null`; advice saved before history was kept
+shows as the oldest entry with `by: null`.
+
 ### 5. Health Monitoring compatibility
 `users` keeps every field Health Monitoring reads (`firebaseUid`, `role`, `name`, `timeZone`,
 `doctorIds`, `active`) with the same meaning. Once both modules are merged, Health Monitoring's

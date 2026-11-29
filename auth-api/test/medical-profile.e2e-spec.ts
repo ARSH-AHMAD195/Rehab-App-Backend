@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { DateTime } from 'luxon';
+import { Types } from 'mongoose';
 import { createTestApp, TestContext, TestUser } from './helpers/test-app';
 
 describe('Medical profile', () => {
@@ -102,6 +103,61 @@ describe('Medical profile', () => {
       await api().patch(theirs()).set('Authorization', t.auth(doctor)).send({ version: 0, patientAdvice: ADVICE }).expect(200);
       const audit = await t.connection.collection('auditLogs').findOne({ action: 'MEDICAL_PROFILE_UPDATED' });
       expect(audit).toMatchObject({ actorRole: 'DOCTOR', after: { patientAdvice: ADVICE } });
+    });
+  });
+
+  describe('advice history (issue #29)', () => {
+    const history = (as: TestUser, path = `${theirs()}/advice-history`) => api().get(path).set('Authorization', t.auth(as));
+    const write = (version: number, patientAdvice: string | null, as: TestUser = doctor) =>
+      api().patch(theirs()).set('Authorization', t.auth(as)).send({ version, patientAdvice }).expect(200);
+
+    it('keeps every save, newest first, for doctors and the patient, including a clear', async () => {
+      await write(0, 'Walk 10 minutes.');
+      await write(1, 'Walk 20 minutes.', otherDoctor);
+      await write(2, null);
+
+      const res = await history(doctor).expect(200);
+      expect(res.body.items).toEqual([
+        { advice: null, at: expect.stringMatching(/\+05:30$/), by: { name: 'Dr Meera Nair' } },
+        { advice: 'Walk 20 minutes.', at: expect.any(String), by: { name: 'Dr Other' } },
+        { advice: 'Walk 10 minutes.', at: expect.any(String), by: { name: 'Dr Meera Nair' } },
+      ]);
+      const own = await history(patient, `${mine}/advice-history`).expect(200);
+      expect(own.body).toEqual(res.body);
+    });
+
+    it('only advice saves count; other edits and unchanged re-sends add nothing', async () => {
+      await write(0, 'Walk 10 minutes.');
+      await api().patch(theirs()).set('Authorization', t.auth(doctor)).send({ version: 1, heightCm: 170 }).expect(200);
+      await write(2, 'Walk 10 minutes.');
+      expect((await history(doctor).expect(200)).body.items).toHaveLength(1);
+    });
+
+    it('advice saved before history was kept is the first entry, with no name', async () => {
+      await t.connection.collection('medicalProfiles').insertOne({
+        patientId: new Types.ObjectId(patient.id),
+        patientAdvice: 'Old advice.',
+        version: 1,
+        updatedBy: { id: new Types.ObjectId(doctor.id), role: 'DOCTOR' },
+        createdAt: new Date('2026-11-20T05:00:00Z'),
+        updatedAt: new Date('2026-11-20T05:00:00Z'),
+      });
+      expect((await history(patient, `${mine}/advice-history`).expect(200)).body.items).toEqual([
+        { advice: 'Old advice.', at: '2026-11-20T10:30:00+05:30', by: null },
+      ]);
+
+      await write(1, 'New advice.');
+      expect((await history(doctor).expect(200)).body.items).toEqual([
+        { advice: 'New advice.', at: expect.any(String), by: { name: 'Dr Meera Nair' } },
+        { advice: 'Old advice.', at: '2026-11-20T10:30:00+05:30', by: null },
+      ]);
+    });
+
+    it('empty before any advice; a doctor read is audited; patients see only their own', async () => {
+      expect((await history(doctor).expect(200)).body).toEqual({ items: [] });
+      expect(await t.connection.collection('auditLogs').countDocuments({ action: 'MEDICAL_PROFILE_VIEWED' })).toBe(1);
+      await history(patient).expect(403);
+      await history(admin).expect(403);
     });
   });
 
