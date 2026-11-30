@@ -18,6 +18,28 @@ describe('nutrition counting', () => {
     expect(slotIntake(lunch, [])).toEqual({ kcal: 0, proteinG: 0 });
   });
 
+  describe('foods with their own values (issue #31)', () => {
+    const food = (code: string, kcal: number | null, proteinG: number | null) => ({ code, kcal, proteinG });
+    const meal = (options: ReturnType<typeof food>[]) => ({ kcal: 700, proteinG: 25, options });
+
+    it('every food has values: only the ticked foods count', () => {
+      const lunch = meal([food('ROTI', 240, 7.2), food('DAL', 180, 9.1), food('CURD', 60, 3.3)]);
+      expect(slotIntake(lunch, ['ROTI'])).toEqual({ kcal: 240, proteinG: 7.2 });
+      expect(slotIntake(lunch, ['ROTI', 'DAL'])).toEqual({ kcal: 420, proteinG: 16.3 });
+      expect(slotIntake(lunch, [])).toEqual({ kcal: 0, proteinG: 0 });
+    });
+
+    it('a food at 0 still counts as having a value', () => {
+      expect(slotIntake(meal([food('TEA', 0, 0), food('ROTI', 240, 7)]), ['TEA'])).toEqual({ kcal: 0, proteinG: 0 });
+    });
+
+    it('only some foods have values: the whole meal counts, as before', () => {
+      const lunch = meal([food('ROTI', 240, 7.2), food('DAL', null, null)]);
+      expect(slotIntake(lunch, ['ROTI'])).toEqual({ kcal: 700, proteinG: 25 });
+      expect(slotIntake(meal([food('ROTI', 240, null)]), ['ROTI'])).toEqual({ kcal: 700, proteinG: 25 });
+    });
+  });
+
   it('adds the eaten slots for the day', () => {
     expect(
       dayTotals([
@@ -42,7 +64,7 @@ describe('nutrition counting', () => {
       window: '12:30-13:30',
       kcal: 700,
       proteinG: 25,
-      options: [{ code: 'A', label: { en: 'A', hi: null }, quantity: '1', kind: 'OPTION' }],
+      options: [{ code: 'A', label: { en: 'A', hi: null }, quantity: '1', kind: 'OPTION', kcal: null, proteinG: null }],
       advice: null,
       ...over,
     });
@@ -54,7 +76,7 @@ describe('nutrition counting', () => {
     it.each([
       ['a slot code twice', [slot(), slot()], undefined, 'slots[1].code'],
       ['an option code twice', [slot({ options: [...slot().options, ...slot().options] })], undefined, 'slots[0].options[1].code'],
-      ['only add-ons', [slot({ options: [{ code: 'A', label: { en: 'A', hi: null }, quantity: '1', kind: 'ADDON' }] })], undefined, 'slots[0].options'],
+      ['only add-ons', [slot({ options: [{ code: 'A', label: { en: 'A', hi: null }, quantity: '1', kind: 'ADDON', kcal: null, proteinG: null }] })], undefined, 'slots[0].options'],
       ['negative calories', [slot({ kcal: -1 })], undefined, 'slots[0].kcal'],
       ['a tiny calorie target', undefined, { kcal: 100, proteinG: 80 }, 'targets.kcal'],
       ['a huge protein target', undefined, { kcal: 2000, proteinG: 400 }, 'targets.proteinG'],

@@ -160,6 +160,60 @@ describe('Nutrition (diet chart and meal logging)', () => {
       await eat('LUNCH', ['DAL_CURD']).expect(400);
     });
 
+    describe('calories and protein on each food (issues #30, #31)', () => {
+      /** The plan with lunch's four foods given values, or only some of them. */
+      const withFoodValues = async (values: Record<string, [number, number] | null>) => {
+        const slots = (await as(patient).get('/me/diet-plan')).body.slots;
+        for (const option of slots[3].options) {
+          const v = values[option.code];
+          if (v !== undefined) Object.assign(option, v ? { kcal: v[0], proteinG: v[1] } : { kcal: null, proteinG: null });
+        }
+        return slots;
+      };
+      const ALL = { ROTI_RICE: [400, 12], KHICHDI_DALIYA: [350, 11], VEGETABLES: [90, 3], DAL_CURD: [221, 9.7] } as Record<string, [number, number]>;
+
+      it('the hospital chart has none: every food reads null', async () => {
+        const res = await as(patient).get('/me/diet-plan').expect(200);
+        expect(res.body.slots[3].options[0]).toMatchObject({ code: 'ROTI_RICE', kcal: null, proteinG: null });
+        const day = await as(patient).get('/me/meals/today').expect(200);
+        expect(day.body.slots[3].options[0]).toMatchObject({ kcal: null, proteinG: null, ticked: false });
+      });
+
+      it('a doctor sets them; the patient sees them, and only ticked foods count', async () => {
+        const saved = await plan({ version: 0, slots: await withFoodValues(ALL) }).expect(200);
+        expect(saved.body.slots[3].options[0]).toMatchObject({ kcal: 400, proteinG: 12 });
+        expect((await as(patient).get('/me/diet-plan')).body.slots[3].options[3]).toMatchObject({ kcal: 221, proteinG: 9.7 });
+
+        const day = await eat('LUNCH', ['ROTI_RICE', 'DAL_CURD']).expect(200);
+        expect(day.body.totals).toEqual({ kcal: 621, proteinG: 21.7, slotsEaten: 1 });
+        expect(day.body.slots[3].options.filter((o: { ticked: boolean }) => o.ticked)).toHaveLength(2);
+      });
+
+      it('a meal where only some foods have values counts in full, as before', async () => {
+        await plan({ version: 0, slots: await withFoodValues({ ROTI_RICE: [400, 12] }) }).expect(200);
+        const day = await eat('LUNCH', ['ROTI_RICE']).expect(200);
+        expect(day.body.totals).toMatchObject({ kcal: 711, proteinG: 24.7 });
+      });
+
+      it('days already logged keep the values they were logged with', async () => {
+        await eat('LUNCH', ['ROTI_RICE']).expect(200);
+        await plan({ version: 0, slots: await withFoodValues(ALL) }).expect(200);
+        const day = await as(patient).get('/me/meals/today').expect(200);
+        expect(day.body.totals).toMatchObject({ kcal: 711, proteinG: 24.7 });
+      });
+
+      it.each([
+        ['negative calories', { kcal: -1, proteinG: 2 }, 'kcal'],
+        ['too much protein', { kcal: 100, proteinG: 501 }, 'proteinG'],
+        ['text', { kcal: 'lots', proteinG: 2 }, 'kcal'],
+      ])('refuses %s', async (_label, values, field) => {
+        const slots = (await as(patient).get('/me/diet-plan')).body.slots;
+        Object.assign(slots[3].options[0], values);
+        const res = await plan({ version: 0, slots }).expect(400);
+        expect(res.body.details.map((d: { field: string }) => d.field).join()).toContain(field);
+      });
+    });
+
     describe('advice on each meal (issue #27)', () => {
       const ADVICE = 'Add a spoon of ghee to the dal.';
       const withAdvice = async (advice: unknown, index = 3) => {

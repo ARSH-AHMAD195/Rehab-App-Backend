@@ -1,16 +1,19 @@
 import { DETAIL_CODES } from '../common/constants';
 import { ErrorDetail } from '../common/api.exception';
-import { DietTargets, MealSlot, OPTION_KINDS } from './diet-chart';
+import { DietTargets, FoodOption, MealSlot, OPTION_KINDS } from './diet-chart';
 
 /**
  * How a day's intake is counted (client change request, section 5.2: "the
  * patient ticks the option they ate in each slot; the app adds up calories and
  * protein for the day").
  *
- * The chart gives calories and protein per meal SLOT, not per food option, so
- * a slot counts in full once anything in it is ticked. ⏳ To confirm with the
- * client (open question 15): whether add-ons count separately, and whether a
- * "half eaten" choice is wanted.
+ * Two cases (issue #31):
+ *  - Every food in the meal has its own kcal and protein (a doctor set them):
+ *    only the ticked foods count.
+ *  - Otherwise (the hospital chart, older plans, or a meal where only some
+ *    foods have values): the meal counts in full once anything in it is
+ *    ticked, with the meal's own values. Never counts a meal as less than it
+ *    is just because a value is missing.
  */
 export interface SlotEntry {
   optionCodes: string[];
@@ -25,8 +28,22 @@ export interface DayTotals {
 }
 
 /** What one slot adds, given what was ticked in it. */
-export function slotIntake(slot: Pick<MealSlot, 'kcal' | 'proteinG'>, optionCodes: string[]): { kcal: number; proteinG: number } {
-  return optionCodes.length ? { kcal: slot.kcal, proteinG: slot.proteinG } : { kcal: 0, proteinG: 0 };
+export function slotIntake(
+  slot: Pick<MealSlot, 'kcal' | 'proteinG'> & { options?: Pick<FoodOption, 'code' | 'kcal' | 'proteinG'>[] },
+  optionCodes: string[],
+): { kcal: number; proteinG: number } {
+  if (!optionCodes.length) return { kcal: 0, proteinG: 0 };
+  if (!hasFoodValues(slot.options)) return { kcal: slot.kcal, proteinG: slot.proteinG };
+  const ticked = slot.options!.filter((o) => optionCodes.includes(o.code));
+  return {
+    kcal: round1(ticked.reduce((sum, o) => sum + o.kcal!, 0)),
+    proteinG: round1(ticked.reduce((sum, o) => sum + o.proteinG!, 0)),
+  };
+}
+
+/** Whether every food in a meal has its own kcal and protein. */
+export function hasFoodValues(options: Pick<FoodOption, 'kcal' | 'proteinG'>[] | undefined): boolean {
+  return !!options?.length && options.every((o) => typeof o.kcal === 'number' && typeof o.proteinG === 'number');
 }
 
 export function dayTotals(entries: SlotEntry[]): DayTotals {

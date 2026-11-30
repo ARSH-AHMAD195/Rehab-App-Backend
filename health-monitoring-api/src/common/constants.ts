@@ -13,6 +13,8 @@ export const ERROR_CODES = {
   NOT_FOUND: 'NOT_FOUND',
   DAY_CHANGED: 'DAY_CHANGED',
   ALERT_ALREADY_ACKNOWLEDGED: 'ALERT_ALREADY_ACKNOWLEDGED',
+  /** The food list already has a food with this name (any case). */
+  FOOD_ALREADY_EXISTS: 'FOOD_ALREADY_EXISTS',
   /**
    * NOT IN v1.1 - needs a row in the Errors table.
    *
@@ -101,6 +103,8 @@ export const AUDIT_ACTIONS = {
   MEAL_LOG_CHANGED: 'MEAL_LOG_CHANGED',
   DIET_PLAN_CHANGED: 'DIET_PLAN_CHANGED',
   PATIENT_NUTRITION_VIEWED: 'PATIENT_NUTRITION_VIEWED',
+  /** An admin adding, changing or removing a food in the food list (issue #32). */
+  FOOD_REFERENCE_CHANGED: 'FOOD_REFERENCE_CHANGED',
 } as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
 

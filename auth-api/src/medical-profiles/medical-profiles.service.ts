@@ -23,8 +23,15 @@ import {
   MedicalProfileDocument,
 } from './medical-profile.schema';
 import { UpdateMedicalProfileDto } from './medical-profile.dto';
+import { AdviceHistoryEntry } from './advice-history.schema';
 
-type Actor = { id: string; role: Role };
+/** `name` (from the signed-in user) is kept on advice history entries. */
+type Actor = { id: string; role: Role; name?: string };
+
+export interface AdviceHistoryResponse {
+  /** Newest first. */
+  items: { advice: string | null; at: string | null; by: { name: string } | null }[];
+}
 
 export type MedicalProfileResponse = Record<MedicalField, unknown> & {
   patientId: string;
@@ -46,6 +53,7 @@ export type MedicalProfileResponse = Record<MedicalField, unknown> & {
 export class MedicalProfilesService {
   constructor(
     @InjectModel(MedicalProfile.name) private readonly model: Model<MedicalProfile>,
+    @InjectModel(AdviceHistoryEntry.name) private readonly adviceHistory: Model<AdviceHistoryEntry>,
     private readonly audit: AuditService,
     private readonly tx: TransactionRunner,
   ) {}
@@ -116,6 +124,23 @@ export class MedicalProfilesService {
         }
       }
 
+      if ('patientAdvice' in after) {
+        const at = new Date();
+        const entries: Partial<AdviceHistoryEntry>[] = [];
+        // Advice saved before history was kept goes in first, so it isn't lost.
+        const hadAdvice = before.patientAdvice !== null && before.patientAdvice !== undefined;
+        if (hadAdvice && !(await this.adviceHistory.exists({ patientId: patient._id }).session(session))) {
+          entries.push({ patientId: patient._id, advice: before.patientAdvice as string, at: current?.updatedAt ?? at, by: null });
+        }
+        entries.push({
+          patientId: patient._id,
+          advice: (after.patientAdvice as string | null) ?? null,
+          at,
+          by: { id: new Types.ObjectId(actor.id), role: actor.role, name: actor.name ?? '' },
+        });
+        await this.adviceHistory.insertMany(entries, { session });
+      }
+
       await this.audit.record(
         {
           actor,
@@ -131,6 +156,37 @@ export class MedicalProfilesService {
     }, 0);
 
     return this.toResponse(patient, saved, actor.role);
+  }
+
+  /**
+   * Every save of the patient's advice, newest first (issue #29). Doctors and
+   * the patient alike; a doctor's read is audited, like the profile. Advice
+   * saved before history was kept shows as one entry with `by: null`.
+   */
+  async adviceHistoryOf(reader: Actor, patient: UserDocument): Promise<AdviceHistoryResponse> {
+    if (reader.role !== ROLES.PATIENT) {
+      await this.audit.record({
+        actor: reader,
+        action: AUDIT_ACTIONS.MEDICAL_PROFILE_VIEWED,
+        patientId: patient._id,
+        resourceId: String(patient._id),
+      });
+    }
+    const rows = await this.adviceHistory.find({ patientId: patient._id }).sort({ at: -1, _id: -1 }).limit(500).lean();
+    const zone = patient.timeZone;
+    if (!rows.length) {
+      const profile = await this.model.findOne({ patientId: patient._id }, { patientAdvice: 1, updatedAt: 1 }).lean();
+      return {
+        items: profile?.patientAdvice ? [{ advice: profile.patientAdvice, at: toLocalIso(profile.updatedAt, zone), by: null }] : [],
+      };
+    }
+    return {
+      items: rows.map((row) => ({
+        advice: row.advice ?? null,
+        at: toLocalIso(row.at, zone),
+        by: row.by?.name ? { name: row.by.name } : null,
+      })),
+    };
   }
 
   /**

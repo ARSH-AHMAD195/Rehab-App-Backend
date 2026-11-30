@@ -12,6 +12,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -87,6 +88,25 @@ export class FoodOptionDto {
   @ApiProperty({ enum: Object.values(OPTION_KINDS) })
   @IsIn(Object.values(OPTION_KINDS))
   kind!: 'OPTION' | 'ADDON';
+
+  @ApiPropertyOptional({
+    nullable: true,
+    example: 240,
+    description:
+      "This food's calories (issue #30). Left out or null: not set. Once every food in a meal has kcal and proteinG, only the ticked foods count towards the day.",
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(5000)
+  kcal?: number | null;
+
+  @ApiPropertyOptional({ nullable: true, example: 8.5, description: "This food's protein in grams (issue #30). Left out or null: not set." })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(500)
+  proteinG?: number | null;
 }
 
 export class MealSlotDto {

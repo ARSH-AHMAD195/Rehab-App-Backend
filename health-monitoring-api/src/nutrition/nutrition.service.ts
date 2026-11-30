@@ -304,12 +304,18 @@ export class NutritionService {
   }
 }
 
-/** Fills in a missing Hindi label or advice as null, so stored slots always have the same shape. */
+/** Fills in a missing Hindi label, advice or food values as null, so stored slots always have the same shape. */
 function normaliseSlot(slot: MealSlot): MealSlot {
   return {
     ...slot,
     label: { en: slot.label.en, hi: slot.label.hi ?? null },
-    options: slot.options.map((o) => ({ ...o, label: { en: o.label.en, hi: o.label.hi ?? null } })),
+    // Foods saved before per-food values existed (issue #30) have none.
+    options: slot.options.map((o) => ({
+      ...o,
+      label: { en: o.label.en, hi: o.label.hi ?? null },
+      kcal: o.kcal ?? null,
+      proteinG: o.proteinG ?? null,
+    })),
     advice: slot.advice ?? null,
   };
 }

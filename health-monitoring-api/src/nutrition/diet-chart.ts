@@ -27,6 +27,13 @@ export interface FoodOption {
   label: Text;
   quantity: string;
   kind: OptionKind;
+  /**
+   * This food's own calories and protein (issue #30), when the doctor has set
+   * them. null when not set - always on the hospital chart, which gives values
+   * per meal only. See slotIntake for how they count.
+   */
+  kcal: number | null;
+  proteinG: number | null;
 }
 
 export interface MealSlot {
@@ -55,6 +62,8 @@ const opt = (code: string, label: string, quantity: string, kind: OptionKind = '
   label: en(label),
   quantity,
   kind,
+  kcal: null,
+  proteinG: null,
 });
 
 export const DEFAULT_DIET_TYPE = 'HIGH_CALORIE_HIGH_PROTEIN';
