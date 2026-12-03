@@ -41,6 +41,41 @@ export function slotIntake(
   };
 }
 
+/**
+ * Fills in a food's missing kcal and protein from the food list when its
+ * English name matches a listed food, ignoring case and outer spaces (issue
+ * #34). A food that already has values keeps them, even if the list differs.
+ */
+export function fillFoodValues(slots: MealSlot[], list: Map<string, { kcal: number; proteinG: number }>): MealSlot[] {
+  return slots.map((slot) => ({
+    ...slot,
+    options: slot.options.map((option) => {
+      if (typeof option.kcal === 'number' && typeof option.proteinG === 'number') return option;
+      const listed = list.get(option.label.en.trim().toLowerCase());
+      return listed ? { ...option, kcal: option.kcal ?? listed.kcal, proteinG: option.proteinG ?? listed.proteinG } : option;
+    }),
+  }));
+}
+
+/** Every food must have both values (client, 3 Dec 2026; issue #34). One detail per missing value. */
+export function missingFoodValues(slots: MealSlot[]): ErrorDetail[] {
+  const details: ErrorDetail[] = [];
+  slots.forEach((slot, i) =>
+    slot.options.forEach((option, j) => {
+      for (const field of ['kcal', 'proteinG'] as const) {
+        if (typeof option[field] !== 'number') {
+          details.push({
+            field: `slots[${i}].options[${j}].${field}`,
+            code: DETAIL_CODES.REQUIRED,
+            issue: `"${option.label.en}" needs ${field === 'kcal' ? 'calories' : 'protein'}: type it, or use a name from the food list`,
+          });
+        }
+      }
+    }),
+  );
+  return details;
+}
+
 /** Whether every food in a meal has its own kcal and protein. */
 export function hasFoodValues(options: Pick<FoodOption, 'kcal' | 'proteinG'>[] | undefined): boolean {
   return !!options?.length && options.every((o) => typeof o.kcal === 'number' && typeof o.proteinG === 'number');

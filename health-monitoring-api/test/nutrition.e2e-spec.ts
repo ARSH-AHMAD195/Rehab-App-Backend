@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { DateTime } from 'luxon';
+import { Types } from 'mongoose';
 import { createTestApp, TestContext } from './helpers/test-app';
 
 const ZONE = 'Asia/Kolkata';
@@ -7,6 +8,7 @@ const ZONE = 'Asia/Kolkata';
 describe('Nutrition (diet chart and meal logging)', () => {
   let ctx: TestContext;
   type User = Awaited<ReturnType<TestContext['createUser']>>;
+  let admin: User;
   let doctor: User;
   let otherDoctor: User;
   let patient: User;
@@ -15,6 +17,7 @@ describe('Nutrition (diet chart and meal logging)', () => {
     get: (url: string) => http().get(`/api/v1${url}`).set('Authorization', `Bearer ${ctx.token(user)}`),
     put: (url: string, body: unknown) => http().put(`/api/v1${url}`).set('Authorization', `Bearer ${ctx.token(user)}`).send(body as object),
     patch: (url: string, body: unknown) => http().patch(`/api/v1${url}`).set('Authorization', `Bearer ${ctx.token(user)}`).send(body as object),
+    post: (url: string, body: unknown) => http().post(`/api/v1${url}`).set('Authorization', `Bearer ${ctx.token(user)}`).send(body as object),
   });
   const today = () => DateTime.now().setZone(ZONE).toISODate()!;
   const eat = (slot: string, optionCodes: string[], date = today()) => as(patient).put(`/me/meals/today/${slot}`, { date, optionCodes });
@@ -25,6 +28,7 @@ describe('Nutrition (diet chart and meal logging)', () => {
   afterAll(async () => ctx.close());
   beforeEach(async () => {
     await ctx.reset();
+    admin = await ctx.createUser({ uid: 'adm-1', role: 'ADMIN', name: 'Admin' });
     doctor = await ctx.createUser({ uid: 'doc-1', role: 'DOCTOR', name: 'Dr Meera Nair' });
     otherDoctor = await ctx.createUser({ uid: 'doc-2', role: 'DOCTOR', name: 'Dr Other' });
     patient = await ctx.createUser({ uid: 'pat-1', role: 'PATIENT', name: 'Rajesh Iyer', timeZone: ZONE, doctorIds: [doctor.id] });
@@ -130,7 +134,22 @@ describe('Nutrition (diet chart and meal logging)', () => {
   });
 
   describe('the doctor', () => {
-    const plan = (body: unknown, user = doctor) => as(user).patch(`/doctor/patients/${patient.id}/diet-plan`, body);
+    const planUrl = () => `/doctor/patients/${patient.id}/diet-plan`;
+    /**
+     * Every food must have values (issue #34), as the app makes sure: foods
+     * sent without them (e.g. the hospital chart's) get 50 kcal / 2 g here.
+     */
+    const withValues = (body: unknown) => {
+      const copy = JSON.parse(JSON.stringify(body)) as { slots?: { options?: { kcal?: unknown; proteinG?: unknown }[] }[] };
+      for (const slot of copy.slots ?? []) {
+        for (const option of slot.options ?? []) {
+          option.kcal ??= 50;
+          option.proteinG ??= 2;
+        }
+      }
+      return copy;
+    };
+    const plan = (body: unknown, user = doctor) => as(user).patch(planUrl(), withValues(body));
 
     it("changes the patient's targets: the patient sees them, and progress follows", async () => {
       const res = await plan({ version: 0, targets: { kcal: 1800, proteinG: 70 } }).expect(200);
@@ -189,8 +208,17 @@ describe('Nutrition (diet chart and meal logging)', () => {
         expect(day.body.slots[3].options.filter((o: { ticked: boolean }) => o.ticked)).toHaveLength(2);
       });
 
-      it('a meal where only some foods have values counts in full, as before', async () => {
-        await plan({ version: 0, slots: await withFoodValues({ ROTI_RICE: [400, 12] }) }).expect(200);
+      it('a plan saved before every food needed values still counts such a meal in full', async () => {
+        const slots = await withFoodValues({ ROTI_RICE: [400, 12] });
+        await ctx.connection.collection('patientDietPlans').insertOne({
+          patientId: new Types.ObjectId(patient.id),
+          dietType: 'HIGH_CALORIE_HIGH_PROTEIN',
+          dietLabel: { en: 'Old plan', hi: null },
+          targets: { kcal: 2206, proteinG: 82.4 },
+          slots,
+          version: 1,
+          updatedBy: { id: new Types.ObjectId(doctor.id), role: 'DOCTOR' },
+        });
         const day = await eat('LUNCH', ['ROTI_RICE']).expect(200);
         expect(day.body.totals).toMatchObject({ kcal: 711, proteinG: 24.7 });
       });
@@ -211,6 +239,72 @@ describe('Nutrition (diet chart and meal logging)', () => {
         Object.assign(slots[3].options[0], values);
         const res = await plan({ version: 0, slots }).expect(400);
         expect(res.body.details.map((d: { field: string }) => d.field).join()).toContain(field);
+      });
+    });
+
+    describe('every food needs values; new foods join the food list (issue #34)', () => {
+      const list = async () => (await as(doctor).get('/food-reference').expect(200)).body.data as { group: string; name: string; serving: string; kcal: number; proteinG: number }[];
+      /** The chart with values on its own foods, plus `extra` foods in lunch exactly as given. */
+      const lunchWith = async (extra: Record<string, unknown>[]) => {
+        const filled = withValues({ version: 0, slots: (await as(patient).get('/me/diet-plan')).body.slots }) as {
+          version: number;
+          slots: { options: Record<string, unknown>[] }[];
+        };
+        filled.slots[3].options.push(...extra);
+        return filled;
+      };
+
+      it('refuses a save while any food lacks calories or protein, naming each one', async () => {
+        const body = await lunchWith([{ code: 'CURD_RICE', label: { en: 'Curd rice' }, quantity: '1 plate', kind: 'OPTION', kcal: 300 }]);
+        const res = await as(doctor).patch(planUrl(), body).expect(400);
+        expect(res.body.details).toEqual([
+          { field: 'slots[3].options[4].proteinG', code: 'REQUIRED', issue: expect.stringContaining('"Curd rice" needs protein') },
+        ]);
+        expect(await ctx.connection.collection('patientDietPlans').countDocuments({})).toBe(0);
+      });
+
+      it('fills a missing value from the food list when the name matches (any case)', async () => {
+        await as(admin).post('/admin/food-reference', { group: 'Main meal', name: 'Curd rice', serving: '1 plate', kcal: 320, proteinG: 8 }).expect(201);
+        const body = await lunchWith([{ code: 'CURD_RICE', label: { en: '  curd RICE ' }, quantity: '1 plate', kind: 'OPTION' }]);
+        const saved = await as(doctor).patch(planUrl(), body).expect(200);
+        expect(saved.body.slots[3].options[4]).toMatchObject({ code: 'CURD_RICE', kcal: 320, proteinG: 8 });
+      });
+
+      it("keeps the doctor's own values even when the list says otherwise", async () => {
+        await as(admin).post('/admin/food-reference', { group: 'Main meal', name: 'Curd rice', serving: '1 plate', kcal: 320, proteinG: 8 }).expect(201);
+        const body = await lunchWith([{ code: 'CURD_RICE', label: { en: 'Curd rice' }, quantity: '1 plate', kind: 'OPTION', kcal: 250, proteinG: 6 }]);
+        const saved = await as(doctor).patch(planUrl(), body).expect(200);
+        expect(saved.body.slots[3].options[4]).toMatchObject({ kcal: 250, proteinG: 6 });
+        // ...and the list's entry is never changed.
+        expect((await list()).find((f) => f.name === 'Curd rice')).toMatchObject({ kcal: 320, proteinG: 8 });
+      });
+
+      it('a food not on the list joins it under "Added by doctors", audited as the doctor', async () => {
+        const body = await lunchWith([{ code: 'BESAN_CHILLA', label: { en: 'Besan chilla' }, quantity: '2 pieces', kind: 'OPTION', kcal: 200, proteinG: 9 }]);
+        await as(doctor).patch(planUrl(), body).expect(200);
+        expect((await list()).find((f) => f.name === 'Besan chilla')).toEqual({
+          id: expect.any(String),
+          group: 'Added by doctors',
+          name: 'Besan chilla',
+          serving: '2 pieces',
+          kcal: 200,
+          proteinG: 9,
+        });
+        const audit = await ctx.connection.collection('auditLogs').findOne({ action: 'FOOD_REFERENCE_CHANGED', 'after.name': 'Besan chilla' });
+        expect(audit).toMatchObject({ actorRole: 'DOCTOR' });
+
+        // Saving again, or another patient's plan with the same food, adds nothing new.
+        const slots = (await as(patient).get('/me/diet-plan')).body.slots;
+        Object.assign(slots[3].options[4], { label: { en: 'BESAN CHILLA' }, kcal: 210 });
+        await as(doctor).patch(planUrl(), { version: 1, slots }).expect(200);
+        expect((await list()).filter((f) => f.name.toLowerCase() === 'besan chilla')).toHaveLength(1);
+      });
+
+      it('a name or quantity too long for the list is saved in the plan but not added to the list', async () => {
+        const long = 'x'.repeat(81);
+        const body = await lunchWith([{ code: 'LONG', label: { en: long }, quantity: '1', kind: 'OPTION', kcal: 10, proteinG: 1 }]);
+        await as(doctor).patch(planUrl(), body).expect(200);
+        expect((await list()).some((f) => f.name === long)).toBe(false);
       });
     });
 

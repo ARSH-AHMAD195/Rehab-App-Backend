@@ -12,6 +12,12 @@ import { FOOD_REFERENCE_SEED, FoodSeed } from './food-reference.seed';
 
 const isDuplicateKey = (error: unknown) => (error as { code?: number })?.code === 11000;
 
+/** Where foods doctors add through a diet plan go in the list (issue #34). */
+export const DOCTOR_FOOD_GROUP = 'Added by doctors';
+
+/** The list's text limits, the same as FoodReferenceDto's. */
+const FOOD_LIMITS = { NAME: 80, SERVING: 60 } as const;
+
 /**
  * The food list (issue #32): doctors read it to fill in a food's calories and
  * protein; admins keep it up to date. Every change is audited with the food
@@ -86,6 +92,48 @@ export class FoodReferenceService {
         return afterResponse;
       }, 0),
     );
+  }
+
+  /** Each listed food's values, by lower-cased name: for filling in a plan's foods (issue #34). */
+  async valuesByName(): Promise<Map<string, { kcal: number; proteinG: number }>> {
+    const rows = await this.model.find({}, { nameKey: 1, kcal: 1, proteinG: 1 }).lean();
+    return new Map(rows.map((row) => [row.nameKey, { kcal: row.kcal, proteinG: row.proteinG }]));
+  }
+
+  /**
+   * A doctor's new foods (issue #34): every food they saved in a plan, with
+   * values, that the list doesn't have yet goes in under DOCTOR_FOOD_GROUP,
+   * with its quantity as the serving. A listed food is never changed. Foods
+   * whose name or quantity is too long for the list's limits are left out.
+   * Returns the names added. Each addition is audited as the doctor's.
+   */
+  async addFromPlan(doctor: AuthUser, foods: { name: string; serving: string; kcal: number; proteinG: number }[]): Promise<string[]> {
+    const listed = await this.valuesByName();
+    const fresh = new Map<string, FoodSeed>();
+    for (const food of foods) {
+      const name = food.name.trim();
+      const serving = food.serving.trim();
+      const key = name.toLowerCase();
+      if (!name || name.length > FOOD_LIMITS.NAME || !serving || serving.length > FOOD_LIMITS.SERVING) continue;
+      if (listed.has(key) || fresh.has(key)) continue;
+      fresh.set(key, { group: DOCTOR_FOOD_GROUP, name, serving, kcal: food.kcal, proteinG: food.proteinG });
+    }
+
+    const added: string[] = [];
+    for (const food of fresh.values()) {
+      const last = await this.model.findOne().sort({ position: -1 }).select({ position: 1 }).lean();
+      try {
+        await this.tx.run(async (session) => {
+          const [doc] = await this.model.create([{ ...fields(food), position: (last?.position ?? 0) + 1 }], { session });
+          await this.record(doctor, doc, null, toResponse(doc), session);
+        }, 0);
+        added.push(food.name);
+      } catch (error) {
+        // Someone added the same food a moment ago: it's on the list, which is all we need.
+        if (!isDuplicateKey(error)) throw error;
+      }
+    }
+    return added;
   }
 
   /** Removes it from the list. Diet plans that used its values keep them. */

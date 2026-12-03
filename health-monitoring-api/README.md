@@ -252,8 +252,17 @@ How a meal counts (issues #30, #31; the client said a meal's foods are eaten tog
 - **Otherwise** (the hospital chart, older plans, or only some foods with values): the meal counts
   its full calories and protein once anything in it is ticked, as before. It never counts less
   just because a value is missing.
-- Days already logged keep the values they were logged with. Each food's `kcal`/`proteinG` is
-  optional (`null` = not set); the meal keeps its own total, which the app sends.
+- Days already logged keep the values they were logged with. The meal keeps its own total, which
+  the app sends.
+- **Every food needs values (client, 3 Dec 2026; issue #34).** When a doctor saves `slots`, a food
+  without `kcal`/`proteinG` gets them from the food list if its English name matches a listed food
+  (any case); a food still without both is refused (`400`, `REQUIRED`, one detail per missing value).
+  A food's own values always win over the list's. The hospital chart's foods have no values yet:
+  they need the dietitian's numbers, so for now the doctor types them or picks list names.
+- **New foods join the food list:** after a plan is saved, each of its foods not on the list (by
+  name, any case) is added under "Added by doctors", with its quantity as the serving and audited
+  as the doctor's. Listed foods are never changed. A name over 80 or a quantity over 60 characters
+  stays in the plan but isn't added. If adding fails, the plan is still saved.
 To check with the dietitian: the breakfast row's option-to-quantity mapping, and the daily total
 (the slots add up to 2207 kcal; the chart says 2206).
 
