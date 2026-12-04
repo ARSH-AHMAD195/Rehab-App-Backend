@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { DateTime } from 'luxon';
 import { Model, Types } from 'mongoose';
@@ -10,7 +10,8 @@ import { DayService } from '../time/day.service';
 import { AuthUser } from '../users/users.service';
 import { DEFAULT_DIET_LABEL, DEFAULT_DIET_SLOTS, DEFAULT_DIET_TYPE, DEFAULT_TARGETS, DietTargets, FoodOption, MealSlot, Text } from './diet-chart';
 import { MealsQueryDto, SaveMealDto, UpdateDietPlanDto } from './nutrition.dto';
-import { checkPlan, dayTotals, percentOf, slotIntake } from './nutrition-rules';
+import { checkPlan, dayTotals, fillFoodValues, missingFoodValues, percentOf, slotIntake } from './nutrition-rules';
+import { FoodReferenceService } from './food-reference.service';
 import { MealLog, MealLogDocument, PatientDietPlan, StoredMealSlot } from './nutrition.schema';
 
 export interface DietPlanResponse {
@@ -60,12 +61,15 @@ type Plan = Omit<DietPlanResponse, 'updatedAt' | 'updatedBy' | 'patientId'> & { 
  */
 @Injectable()
 export class NutritionService {
+  private readonly logger = new Logger(NutritionService.name);
+
   constructor(
     @InjectModel(PatientDietPlan.name) private readonly plans: Model<PatientDietPlan>,
     @InjectModel(MealLog.name) private readonly logs: Model<MealLog>,
     private readonly day: DayService,
     private readonly audit: AuditService,
     private readonly tx: TransactionRunner,
+    private readonly foods: FoodReferenceService,
   ) {}
 
   // ---------------------------------------------------------------- the plan
@@ -99,6 +103,13 @@ export class NutritionService {
       targets: dto.targets ? { kcal: dto.targets.kcal, proteinG: dto.targets.proteinG } : current.targets,
       slots: dto.slots ? keepAdvice(JSON.parse(JSON.stringify(dto.slots)) as Partial<MealSlot>[], current.slots).map(normaliseSlot) : current.slots,
     };
+    // Issue #34: every food needs both values. A missing one is taken from the
+    // food list when the name matches; any still missing refuse the save.
+    if (dto.slots) {
+      next.slots = fillFoodValues(next.slots, await this.foods.valuesByName());
+      const missing = missingFoodValues(next.slots);
+      if (missing.length) throw new ValidationFailedException(missing);
+    }
     const before = { dietType: current.dietType, targets: current.targets, slots: current.slots };
     if (JSON.stringify(before) === JSON.stringify({ dietType: next.dietType, targets: next.targets, slots: next.slots }) &&
         JSON.stringify(current.dietLabel) === JSON.stringify(next.dietLabel)) {
@@ -124,7 +135,24 @@ export class NutritionService {
         session,
       );
     }, 0);
+    if (dto.slots) await this.addNewFoodsToList(doctor, next.slots);
     return this.plan(patient);
+  }
+
+  /**
+   * Issue #34: foods the doctor typed that the food list doesn't have go into
+   * it, so the next doctor can pick them. After the plan is saved, and never
+   * failing it: the plan is what matters, the list is a convenience.
+   */
+  private async addNewFoodsToList(doctor: AuthUser, slots: MealSlot[]): Promise<void> {
+    const foods = slots.flatMap((slot) =>
+      slot.options.map((o) => ({ name: o.label.en, serving: o.quantity, kcal: o.kcal!, proteinG: o.proteinG! })),
+    );
+    try {
+      await this.foods.addFromPlan(doctor, foods);
+    } catch (error) {
+      this.logger.warn(`Could not add new foods to the food list: ${(error as Error).message}`);
+    }
   }
 
   // ---------------------------------------------------------------- meals

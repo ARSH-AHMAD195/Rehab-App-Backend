@@ -35,7 +35,8 @@ export class MeNutritionController {
   @ApiOperation({
     summary: 'What I ate in one meal slot',
     description:
-      'Send the options eaten; [] clears the slot. A slot counts its full calories and protein once anything in it is ticked. ' +
+      'Send the options eaten; [] clears the slot. When every food in the meal has its own kcal and proteinG, only the ticked foods count; ' +
+      "otherwise (the hospital chart, or a food without values) the meal counts its full calories and protein once anything in it is ticked. " +
       'Sending the same again changes nothing. 409 DAY_CHANGED if the date is no longer today.',
   })
   save(@CurrentUser() patient: AuthUser, @Param('slot') slot: string, @Body() body: SaveMealDto): Promise<MealDayResponse> {
@@ -72,7 +73,10 @@ export class DoctorNutritionController {
   @Patch('diet-plan')
   @ApiOperation({
     summary: "Change the patient's targets, diet type or food options",
-    description: 'Send only what changes, plus the version read (0 for the hospital chart). `slots` replaces the whole list. Past days keep the values they were logged with. Audited.',
+    description:
+      'Send only what changes, plus the version read (0 for the hospital chart). `slots` replaces the whole list. Past days keep the values they were logged with. Audited. ' +
+      'With `slots` (issue #34): a food without kcal/proteinG gets them from the food list when its English name matches a listed food; ' +
+      'any food still without both is refused (400, REQUIRED). Foods with values that are not on the food list yet are added to it, under "Added by doctors".',
   })
   async update(@CurrentUser() doctor: AuthUser, @Param('patientId') patientId: string, @Body() body: UpdateDietPlanDto): Promise<DietPlanResponse> {
     return this.nutrition.updatePlan(doctor, await this.patient(patientId), body);
